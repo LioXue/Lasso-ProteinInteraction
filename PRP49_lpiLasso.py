@@ -5,14 +5,13 @@ from torch.utils.data import Dataset, DataLoader, random_split
 from torch.optim.lr_scheduler import CosineAnnealingWarmRestarts
 from transformers import AutoTokenizer, AutoModel
 import pandas as pd
-from PRP49_ban import BANLayer
+from ban import BANLayer
 from torch.nn.utils.parametrizations import weight_norm
 import numpy as np
 import heapq
 from itertools import count
 
-# -------------------- 模型定义 --------------------
-class BindingEnergyPredictor(nn.Module):
+class LPILasso(nn.Module):
     def __init__(self,
                  esm_model_name='facebook/esm2_t6_8M_UR50D',
                  lassoesm_model_name='./LassoESM',
@@ -105,7 +104,6 @@ class BindingEnergyPredictor(nn.Module):
         return x.squeeze(-1)
 
 
-# -------------------- 数据集 --------------------
 class BindingEnergyDataset(Dataset):
     def __init__(self, csv_path):
         self.df = pd.read_csv(csv_path)
@@ -125,7 +123,6 @@ class BindingEnergyDataset(Dataset):
         }
 
 
-# -------------------- 批处理函数 --------------------
 def collate_fn(batch, tokenizer, max_pro_len, max_lasso_len):
     protein_seqs = [item['protein_seq'] for item in batch]
     lasso_seqs = [item['lasso_seq'] for item in batch]
@@ -144,14 +141,11 @@ def collate_fn(batch, tokenizer, max_pro_len, max_lasso_len):
         'energy': energies
     }
 
-# -------------------- 随机种子 --------------------
 def set_seed(seed=42):
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
-
-# -------------------- 训练主程序 --------------------
 def main():
     set_seed(42)
     csv_path = r"data/out_train.csv"
@@ -172,8 +166,7 @@ def main():
     T_mult = 2
     top_n = 3
 
-    # ========== 模型、优化算法、损失函数、学习率调度器 ==========
-    model = BindingEnergyPredictor(
+    model = LPILasso(
         esm_model_name=esm_model_name,
         lassoesm_model_name=lassoesm_path,
         h_dim=256,
@@ -198,7 +191,6 @@ def main():
         eta_min=min_lr,
     )
 
-    # ========== 加载 tokenizer 和数据集 ==========
     tokenizer = AutoTokenizer.from_pretrained(esm_model_name)
     full_dataset = BindingEnergyDataset(csv_path)
 
@@ -220,22 +212,18 @@ def main():
         collate_fn=lambda batch: collate_fn(batch, tokenizer, max_pro_len, max_lasso_len)
     )
 
-
-    # ========== 早停机制 ==========
     best_r2 = -float('inf')
     best_loss = float('inf')
     best_loss_epoch = 0
     early_stop_counter = 0
     best_loss_model_state = None
 
-    # ========== 维护顶堆 ==========
     r2_top_heap = []
     tie_counter = count()
     def cpu_state_dict(model):
         return {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
 
-    # ========== 训练循环 ==========
     print("start training")
     for epoch in range(epochs):
         model.train()
@@ -293,17 +281,6 @@ def main():
         print(f"Epoch {epoch + 1:3d} | Train Loss: {avg_train_loss:.6f} | "
               f"Val Loss: {avg_val_loss:.6f} | RMSE: {rmse:.4f} | MAE: {mae:.4f} | R2: {r2:.4f} | LR: {current_lr:.2e}")
 
-#        if avg_val_loss < best_val_loss:
-#            best_val_loss = avg_val_loss
-#            best_epoch = epoch + 1
-#            early_stop_counter = 0
-#            best_model_state = copy.deepcopy(model.state_dict())
-#        else:
-#            early_stop_counter += 1
-#            if early_stop_counter >= patience:
-#                print(f"早停触发！验证 loss 连续 {patience} 轮未改善，训练在第 {epoch+1} 轮停止。")
-#                break
-
         need_loss_snap = avg_train_loss * avg_val_loss < best_loss
         need_r2_snap = (r2 > best_r2 - 0.05) and (len(r2_top_heap) < top_n or r2 > r2_top_heap[0][0])
 
@@ -331,16 +308,6 @@ def main():
             if early_stop_counter >= patience:
                 print("早停触发！")
                 break
-
-
-    #            best_epoch = epoch + 1
-    #           early_stop_counter = 0
-    #            best_model_state = copy.deepcopy(model.state_dict())
-    #        else:
-    #            early_stop_counter += 1
-    #            if early_stop_counter >= patience:
-    #                print(f"早停触发！验证 loss 连续 {patience} 轮未改善，训练在第 {epoch+1} 轮停止。")
-    #                break
 
     r2_top_sorted = sorted(r2_top_heap, key=lambda x: x[0], reverse=True)
     for rank, (r2_val, _, ep, state) in enumerate(r2_top_sorted, 1):
