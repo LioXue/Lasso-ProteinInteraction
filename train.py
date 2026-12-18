@@ -53,7 +53,7 @@ def set_seed(seed=42):
 
 def main(device="auto"):
     set_seed(42)
-    csv_path = r"data/out_train.csv"
+    csv_path = r"data/train.csv"
     esm_model_name = "facebook/esm2_t6_8M_UR50D"
     lassoesm_path = "./LassoESM"
     device = resolve_device(device)
