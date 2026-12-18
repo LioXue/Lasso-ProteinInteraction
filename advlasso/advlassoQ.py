@@ -62,8 +62,12 @@ parser.add_argument('--num-modes', type=int, default=1,
                     help='输出构象数（默认1）')
 parser.add_argument('--energy-range', type=float, default=1,
                     help='能量范围（默认1）')
+parser.add_argument('--seed', type=int, default=None,
+                    help='AutoDock Vina 随机种子；不指定时 Vina 使用默认随机行为')
 
 args = parser.parse_args()
+if args.seed is not None and args.seed <= 0:
+    parser.error('--seed 必须为正整数')
 
 WORK_DIR = args.wd
 
@@ -200,6 +204,7 @@ if args.compute and xsize*ysize*zsize > 125000:
     exh = max(5,args.exhaustiveness)
 else:
     exh = args.exhaustiveness
+seed_line = "" if args.seed is None else f"seed = {args.seed}\n"
 config_content = f"""receptor = {rq}
 ligand = {LIGAND_PDBQT}
 out = {args.o}
@@ -212,7 +217,7 @@ size_z = {zsize}
 exhaustiveness = {exh}
 num_modes = {args.num_modes}
 energy_range = {args.energy_range}
-"""
+{seed_line}"""
 with open(CONFIG_FILE, 'w') as f:
     f.write(config_content)
 print("配置文件已创建。")

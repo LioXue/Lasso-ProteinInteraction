@@ -14,8 +14,14 @@ def main():
     parser.add_argument('--script', default='advlassoQ.py', help='对接流水线脚本路径')
     parser.add_argument('--od', help='输出目录（默认为输入目录）')
     parser.add_argument('--force', action='store_true', help='覆盖已存在的输出文件')
+    parser.add_argument('--seed', type=int, default=None,
+                        help='随机抽样与 AutoDock Vina 的随机种子；不指定时保持随机')
 
     args = parser.parse_args()
+    if args.seed is not None:
+        if args.seed <= 0:
+            parser.error('--seed 必须为正整数')
+        random.seed(args.seed)
 
     # 检查输入目录
     wd = args.wd
@@ -69,6 +75,8 @@ def main():
             "--rq",rq,
             "--compute"
         ]
+        if args.seed is not None:
+            cmd += ["--seed", str(args.seed)]
         try:
             subprocess.run(cmd, check=True)
         except subprocess.CalledProcessError as e:
