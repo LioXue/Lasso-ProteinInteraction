@@ -1,9 +1,7 @@
 import re
 import math
-import PRP49_amino_acid_sidechain as aas
-import PRP49_TailBackbone as tb
+from advlasso import amino_acid_sidechain as aas, TailBackbone as tb
 import argparse
-import os
 
 par = argparse.ArgumentParser(description="Translate a default PDBQT file to a lasso-friendly PDBQT")
 par.add_argument("input_pdbqt", help="default PDBQT file to translate")
@@ -12,11 +10,6 @@ args = par.parse_args()
 
 input_pdbqt = args.input_pdbqt
 output_pdbqt = args.output_pdbqt
-
-#测试代码
-#WORK_DIR = r"C:\autodockvina\prp49"
-#input_pdbqt = os.path.join(WORK_DIR,"2LTI_test7.pdbqt") # 配体中间pdbqt(只要相对路径)
-#output_pdbqt = os.path.join(WORK_DIR, "2LTI_test11.pdbqt") # 配体最终pdbqt
 
 class atom_info:
     """储存原子信息"""

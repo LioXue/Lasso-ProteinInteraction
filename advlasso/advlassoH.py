@@ -11,7 +11,7 @@ def main():
     parser.add_argument('--rp', help='受体文件路径')
     parser.add_argument('--rq', help='受体PDBQT文件路径')
     parser.add_argument('--ext', default='.pdb', help='输入文件扩展名（默认 .pdb）')
-    parser.add_argument('--script', default='PRP49_advlassoQ.py', help='对接流水线脚本路径')
+    parser.add_argument('--script', default='advlassoQ.py', help='对接流水线脚本路径')
     parser.add_argument('--od', help='输出目录（默认为输入目录）')
     parser.add_argument('--force', action='store_true', help='覆盖已存在的输出文件')
 

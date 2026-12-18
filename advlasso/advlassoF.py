@@ -10,7 +10,7 @@ def main():
     parser.add_argument('--random', type=int, default=5, help='为每个蛋白进行随机抽样的个数')
     parser.add_argument('--wd', help='包含输入配体文件的目录')
     parser.add_argument('--rd', help='包含输入受体文件的目录')
-    parser.add_argument('--script', default='PRP49_advlassoQ.py', help='对接流水线脚本路径')
+    parser.add_argument('--script', default='advlassoQ.py', help='对接流水线脚本路径')
     parser.add_argument('--ext', default='.pdb', help='输入文件的扩展名（默认为.pdb）')
     parser.add_argument('--od', help='输出目录（默认为输入目录）')
     parser.add_argument('--force', action='store_true', help='覆盖已存在的输出文件')
@@ -78,5 +78,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-#python PRP49_advlassoF.py --wd C:\autodockvina\prp49\lassodata --rd C:\autodockvina\prp49\prodata --od C:\autodockvina\prp49\outdata

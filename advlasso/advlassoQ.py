@@ -123,7 +123,7 @@ if not args.notlock:
     else:
         print("锁定主链扭转键...")
         trans_script_dir = os.path.dirname(__file__)
-        trans_script = os.path.join(trans_script_dir, "PRP49_translasso.py")
+        trans_script = os.path.join(trans_script_dir, "translasso.py")
         cmd = [
             sys.executable,
             trans_script,
