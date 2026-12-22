@@ -11,10 +11,12 @@ from .config import Config
 from .data import PairDataset, collate_fn, load_pairs, load_topo_map_if_enabled
 from .model import InteractionPredictor
 from .train import predict, evaluate_scores, set_seed
+from .ckpt import load_model_state
 
 
 def load_ckpt(model, ckpt_path, device):
-    model.load_state_dict(torch.load(ckpt_path, map_location=device))
+    """Load a checkpoint written by ckpt.save_best/save_resume (or a bare state dict)."""
+    load_model_state(model, ckpt_path, device=device)
     return model
 
 
@@ -95,17 +97,32 @@ def main():
     model = build_loaded(cfg, args.ckpt, device)
     topo_map = load_topo_map_if_enabled(cfg)
     df = load_pairs(cfg.data.pairs_csv)
-    loader = DataLoader(PairDataset(df, tok, cfg.data.max_len, cfg.train.label_type, topo_map=topo_map,
+    label_type = cfg.train.label_type
+    if label_type == 'energy':
+        ecol = cfg.data.get('energy_col') or 'energy'
+        if ecol not in df.columns:
+            raise KeyError(f"label_type=energy but no '{ecol}' column in {cfg.data.pairs_csv}")
+        labels = df[ecol].values.astype(float)
+    else:
+        labels = df['label'].values.astype(float)
+    loader = DataLoader(PairDataset(df, tok, cfg.data.max_len, label_type, topo_map=topo_map,
                                     energy_col=cfg.data.get('energy_col') or 'energy'),
                         batch_size=cfg.train.batch_size, shuffle=False, collate_fn=collate_fn)
-    sc, keys = predict(model, loader, device)
-    auc, ap = evaluate_scores(sc, df['label'].values, cfg.train.label_type)
-    print(f'held-out: AUC {auc:.3f} AP {ap:.3f}')
+    # energy + dual_head: train_one() regresses on the affinity head, so score that
+    # head here as well instead of the classification logits.
+    use_affinity = label_type == 'energy' and bool(cfg.model.dual_head)
+    sc, keys = predict(model, loader, device, use_affinity=use_affinity)
+    m1, m2 = evaluate_scores(sc, labels, label_type)
+    if label_type == 'energy':
+        print(f'held-out: Spearman {m1:.3f} RMSE {-m2:.3f}')
+    else:
+        print(f'held-out: AUC {m1:.3f} AP {m2:.3f}')
     if cfg.eval.ablation_csv:
         ring_ablation(cfg, model, tok, device, df, cfg.eval.ablation_csv)
 
 
 def build_loaded(cfg, ckpt, device):
+    aff_bound = cfg.model.get('affinity_bound')
     model = InteractionPredictor(
         esm_model_name=cfg.model.esm_model,
         lassoesm_model_name=cfg.model.lassoesm_model,
@@ -114,7 +131,9 @@ def build_loaded(cfg, ckpt, device):
         freeze_esm=cfg.model.freeze_esm,
         lassoesm_unfreeze=cfg.model.lassoesm_unfreeze,
         dual_head=cfg.model.dual_head,
-        use_topo=bool(cfg.model.get('use_topo'))).to(device)
+        use_topo=bool(cfg.model.get('use_topo')),
+        affinity_bound=tuple(aff_bound) if aff_bound else None,
+        base_head=bool(cfg.model.get('base_head'))).to(device)
     return load_ckpt(model, ckpt, device)
 
 

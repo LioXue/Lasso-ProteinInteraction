@@ -21,12 +21,13 @@ import pandas as pd
 import torch
 import torch.nn as nn
 from sklearn.metrics import f1_score, precision_recall_curve, roc_auc_score
+from sklearn.model_selection import GroupKFold, KFold, StratifiedKFold
 from torch.utils.data import DataLoader
 from transformers import AutoTokenizer
 
 from .config import Config
 from .data import PairDataset, collate_fn
-from .model import InteractionPredictor
+from .eval import build_loaded
 
 
 def ece(scores, labels, bins=15):
@@ -34,8 +35,10 @@ def ece(scores, labels, bins=15):
     edges = np.linspace(0, 1, bins + 1)
     total = len(scores)
     err = 0.0
-    for lo, hi in zip(edges[:-1], edges[1:]):
-        m = (scores >= lo) & (scores < hi)
+    for bi, (lo, hi) in enumerate(zip(edges[:-1], edges[1:])):
+        # the last bin must be closed: sigmoid can return exactly 1.0
+        m = (scores >= lo) & (scores <= hi) if bi == len(edges) - 2 \
+            else (scores >= lo) & (scores < hi)
         if m.sum() == 0:
             continue
         conf = scores[m].mean()
@@ -56,6 +59,21 @@ def collect_scores(model, loader, device):
     return torch.cat(logits), torch.cat(labels)
 
 
+def training_folds(cfg, df):
+    """Rebuild the exact fold assignment of train.run_cv (same splitter, same seed)."""
+    k = cfg.eval.cv_folds
+    idx = np.arange(len(df))
+    if cfg.eval.cv_mode == 'grouped' and cfg.data.group_col in df.columns:
+        split = GroupKFold(n_splits=k).split(idx, groups=df[cfg.data.group_col].values)
+    elif cfg.train.label_type == 'energy':
+        split = KFold(n_splits=k, shuffle=True, random_state=cfg.train.seed).split(idx)
+    else:
+        split = StratifiedKFold(n_splits=k, shuffle=True,
+                                random_state=cfg.train.seed).split(
+            np.zeros(len(df)), df['label'].values)
+    return list(split)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--config', required=True)
@@ -70,35 +88,27 @@ def main():
     df = pd.read_csv(cfg.data.pairs_csv)
     print(f'pairs: {len(df)} | labels {df.label.value_counts().to_dict()}')
 
-    # peptide-grouped folds, mirroring the training protocol
-    groups = df[cfg.data.group_col].values
-    uniq = pd.unique(groups)
-    rng = np.random.default_rng(cfg.train.get('seed', 42))
-    rng.shuffle(uniq)
-    folds = np.array_split(uniq, cfg.eval.cv_folds)
-
-    ckpts = sorted(f for f in os.listdir(args.ckpt_dir) if f.endswith('.pt') and f.startswith('fold'))
-    print(f'checkpoints: {ckpts}')
+    # folds are rebuilt exactly like train.run_cv; checkpoints are matched BY FOLD
+    # NUMBER (fold{i}_best.pt), never by sorted filename index (which could pick
+    # fold0_latest.pt or shift everything when a file is missing).
+    folds = training_folds(cfg, df)
 
     all_logits, all_labels = [], []
-    for fi, test_groups in enumerate(folds):
-        if fi >= len(ckpts):
-            break
-        te = df[df[cfg.data.group_col].isin(test_groups)]
+    for fi, (_tr_idx, te_idx) in enumerate(folds):
+        ckpt_path = os.path.join(args.ckpt_dir, f'fold{fi}_best.pt')
+        if not os.path.exists(ckpt_path):
+            print(f'  fold {fi}: no {ckpt_path} - skipped')
+            continue
+        te = df.iloc[te_idx]
         if len(te) == 0 or te.label.nunique() < 2:
             continue
-        model = InteractionPredictor(
-            esm_model_name=cfg.model.esm_model, lassoesm_model_name=cfg.model.lassoesm_model,
-            h_dim=cfg.model.h_dim, n_heads=cfg.model.n_heads, k=cfg.model.k,
-            dropout=cfg.model.dropout, ban_dropout=cfg.model.ban_dropout,
-            freeze_esm=False, lassoesm_unfreeze=0, dual_head=False, use_topo=False).to(args.device)
-        sd = torch.load(os.path.join(args.ckpt_dir, ckpts[fi]), map_location=args.device)
-        model.load_state_dict(sd.get('state_dict', sd), strict=False)
+        model = build_loaded(cfg, ckpt_path, args.device)
         loader = DataLoader(PairDataset(te, tok, cfg.data.max_len, 'binary',
                                         energy_col='energy'),
                             batch_size=24, collate_fn=collate_fn)
         lg, lb = collect_scores(model, loader, args.device)
-        print(f'  fold {fi}: n={len(lb)} pos={int(lb.sum())}')
+        print(f'  fold {fi}: n={len(lb)} pos={int(lb.sum())} '
+              f'({os.path.basename(ckpt_path)})')
         all_logits.append(lg); all_labels.append(lb)
         del model
         torch.cuda.empty_cache()

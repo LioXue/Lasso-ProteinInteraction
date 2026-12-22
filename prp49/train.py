@@ -7,10 +7,11 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from transformers import AutoTokenizer
-from sklearn.model_selection import StratifiedKFold, GroupKFold
+from sklearn.model_selection import (StratifiedKFold, GroupKFold,
+                                     GroupShuffleSplit, StratifiedShuffleSplit)
 
 from .config import Config
-from .ckpt import maybe_resume, save_best, save_resume
+from .ckpt import maybe_resume, save_best, save_resume, load_state, ckpt_paths
 from .data import PairDataset, collate_fn, load_pairs, load_alignment_labels, load_topo_annotations
 from .model import InteractionPredictor
 from .losses import binary_loss, alignment_loss, ranking_loss
@@ -32,7 +33,10 @@ def build_model(cfg):
         freeze_esm=cfg.model.freeze_esm,
         lassoesm_unfreeze=cfg.model.lassoesm_unfreeze,
         dual_head=cfg.model.dual_head,
-        use_topo=bool(cfg.model.get('use_topo')))
+        use_topo=bool(cfg.model.get('use_topo')),
+        affinity_bound=(tuple(cfg.model.get('affinity_bound'))
+                        if cfg.model.get('affinity_bound') else None),
+        base_head=bool(cfg.model.get('base_head')))
 
 
 def train_one(model, loader, optimizer, pos_weight, cfg, device):
@@ -85,19 +89,25 @@ def train_one(model, loader, optimizer, pos_weight, cfg, device):
 
 
 @torch.no_grad()
-def predict(model, loader, device):
+def predict(model, loader, device, use_affinity=False):
+    """Score a loader.
+
+    In energy+dual_head mode train_one() regresses on the affinity head, so the
+    same head must be used for validation, model selection and reporting.
+    """
     model.eval()
-    logits_list, keys_list = [], []
+    out_list, keys_list = [], []
     for batch in loader:
         ids1 = batch['seq1_ids'].to(device)
         m1 = batch['seq1_mask'].to(device)
         ids2 = batch['seq2_ids'].to(device)
         m2 = batch['seq2_mask'].to(device)
         topo = batch['topo'].to(device) if batch.get('topo') is not None else None
-        logits, _, _ = model(ids1, m1, ids2, m2, seq2_topo=topo)
-        logits_list.append(logits.cpu().numpy())
+        logits, _, aff = model(ids1, m1, ids2, m2, seq2_topo=topo)
+        out = aff if (use_affinity and aff is not None) else logits
+        out_list.append(out.cpu().numpy())
         keys_list.extend(batch['keys'])
-    return np.concatenate(logits_list), keys_list
+    return np.concatenate(out_list), keys_list
 
 
 def evaluate_scores(scores, labels, label_type='binary'):
@@ -136,6 +146,41 @@ def load_warmup_weights(model, ckpt_path, device):
     return model
 
 
+def _uses_affinity(cfg):
+    """True when label_type=energy and the model was trained with dual_head."""
+    return bool(cfg.train.label_type == 'energy' and cfg.model.get('dual_head'))
+
+
+def _make_inner_split(cfg, df, tr, all_labels, frac, seed):
+    """Split a training fold into fit / early-stop validation indices.
+
+    Mirrors the outer CV scheme: grouped when cv_mode=grouped, stratified
+    otherwise (falls back to a random split for continuous energy labels).
+    Rows with propagated (inferred) labels go to the fit side: their label is not
+    an experimental observation and must not select an epoch.
+    """
+    groups = df[cfg.data.group_col].values if cfg.data.group_col in df.columns else None
+    if cfg.eval.cv_mode == 'grouped' and groups is not None:
+        splitter = GroupShuffleSplit(n_splits=1, test_size=frac, random_state=seed)
+        fit_pos, val_pos = next(splitter.split(tr, groups=groups[tr]))
+    else:
+        try:
+            splitter = StratifiedShuffleSplit(n_splits=1, test_size=frac, random_state=seed)
+            fit_pos, val_pos = next(splitter.split(tr, all_labels[tr]))
+        except ValueError:
+            rng = np.random.default_rng(seed)
+            perm = rng.permutation(len(tr))
+            n_val = max(1, int(round(frac * len(tr))))
+            val_pos, fit_pos = perm[:n_val], perm[n_val:]
+    fit_idx, val_idx = tr[fit_pos], tr[val_pos]
+    if 'propagated' in df.columns:
+        pm = df['propagated'].fillna(False).astype(bool).values
+        if pm[val_idx].any():
+            fit_idx = np.concatenate([fit_idx, val_idx[pm[val_idx]]])
+            val_idx = val_idx[~pm[val_idx]]
+    return fit_idx, val_idx
+
+
 def run_cv(cfg, device, fold_filter=-1):
     """Cross-validated training per config; returns summary dict.
 
@@ -148,6 +193,7 @@ def run_cv(cfg, device, fold_filter=-1):
     tok = AutoTokenizer.from_pretrained(cfg.model.esm_model)
     folds = cfg.eval.cv_folds
     all_scores = np.zeros(len(df))
+    scored = np.zeros(len(df), dtype=bool)
     if cfg.train.label_type == 'energy':
         ecol = cfg.data.get('energy_col') or 'energy'
         if ecol not in df.columns:
@@ -205,11 +251,6 @@ def run_cv(cfg, device, fold_filter=-1):
         optimizer = torch.optim.Adam(
             [p for p in model.parameters() if p.requires_grad],
             lr=cfg.train.lr, weight_decay=cfg.train.weight_decay)
-        tr_loader = DataLoader(PairDataset(df.iloc[tr], tok, cfg.data.max_len, cfg.train.label_type,
-                                           align_map=align_map, topo_map=topo_map,
-                                           energy_col=cfg.data.get('energy_col') or 'energy'),
-                               batch_size=cfg.train.batch_size, shuffle=True, collate_fn=collate_fn,
-                               drop_last=len(tr) > cfg.train.batch_size)   # BAN's BatchNorm1d needs batch>1
         # Evaluation must never see propagated (inferred) labels: their supervision
         # came from family propagation, so scoring on them measures the propagation
         # rule, not the model. They stay in the TRAINING split only.
@@ -225,6 +266,39 @@ def run_cv(cfg, device, fold_filter=-1):
                                            topo_map=topo_map,
                                            energy_col=cfg.data.get('energy_col') or 'energy'),
                                batch_size=cfg.train.batch_size, shuffle=False, collate_fn=collate_fn)
+        # ---- separate model selection from the test fold ----
+        # The test fold must not choose the epoch. Carve an inner validation set
+        # out of the training fold, with the same grouping rule as the outer CV.
+        inner_frac = float(cfg.train.get('inner_val_frac', 0.1) or 0.0)
+        use_test_early = inner_frac <= 0 or len(tr) < 20
+        if not use_test_early:
+            fit_idx, val_idx = _make_inner_split(cfg, df, tr, all_labels, inner_frac,
+                                                 cfg.train.seed + fold)
+            val_ok = len(val_idx) > 0 and (cfg.train.label_type != 'binary'
+                                           or len(np.unique(all_labels[val_idx])) == 2)
+            if not val_ok:
+                print(f'  [WARN] fold {fold}: inner validation split degenerate; '
+                      f'early stopping falls back to the test fold (biased)', flush=True)
+                use_test_early = True
+        if use_test_early:
+            fit_idx, val_idx = tr, eval_te
+            val_labels = all_labels[eval_te]
+        else:
+            val_labels = all_labels[val_idx]
+        fit_loader = DataLoader(
+            PairDataset(df.iloc[fit_idx], tok, cfg.data.max_len, cfg.train.label_type,
+                        align_map=align_map, topo_map=topo_map,
+                        energy_col=cfg.data.get('energy_col') or 'energy'),
+            batch_size=cfg.train.batch_size, shuffle=True, collate_fn=collate_fn,
+            drop_last=len(fit_idx) > cfg.train.batch_size)   # BAN's BatchNorm1d needs batch>1
+        val_loader = te_loader if use_test_early else DataLoader(
+            PairDataset(df.iloc[val_idx], tok, cfg.data.max_len, cfg.train.label_type,
+                        topo_map=topo_map,
+                        energy_col=cfg.data.get('energy_col') or 'energy'),
+            batch_size=cfg.train.batch_size, shuffle=False, collate_fn=collate_fn)
+        if not use_test_early:
+            print(f'  [cv] fold {fold}: early stopping on {len(val_idx)} inner-validation '
+                  f'rows; test fold ({len(eval_te)} rows) kept out of selection', flush=True)
         best_auc, bad, best_state = -1.0, 0, None
         ckpt_dir = cfg.paths.checkpoint_dir
         os.makedirs(ckpt_dir, exist_ok=True)
@@ -234,15 +308,24 @@ def run_cv(cfg, device, fold_filter=-1):
         start_ep, resumed_best = maybe_resume(ckpt_dir, fold, model, optimizer, device)
         if resumed_best > best_auc:
             best_auc = resumed_best
+            # A resumed run must restore the HISTORICAL BEST weights: if no epoch
+            # beats the old best, the final report would otherwise use the current
+            # (last) weights while claiming the resumed best score.
+            _, best_path = ckpt_paths(ckpt_dir, fold)
+            if os.path.exists(best_path):
+                best_state, _ = load_state(best_path, map_location='cpu')
         ckpt_every = int(cfg.train.get('ckpt_every') or 10)
+        use_affinity = _uses_affinity(cfg)
         for ep in range(start_ep, cfg.train.epochs):
-            loss, n_align = train_one(model, tr_loader, optimizer, pos_weight, cfg, device)
-            sc, _ = predict(model, te_loader, device)
-            auc, ap = evaluate_scores(sc, all_labels[eval_te], cfg.train.label_type)
+            loss, n_align = train_one(model, fit_loader, optimizer, pos_weight, cfg, device)
+            sc, _ = predict(model, val_loader, device, use_affinity=use_affinity)
+            auc, ap = evaluate_scores(sc, val_labels, cfg.train.label_type)
             if auc > best_auc:
                 best_auc, bad = auc, 0
                 best_state = copy.deepcopy(model.state_dict())
-                save_best(ckpt_dir, fold, best_state, {'auc': float(auc), 'ap': float(ap), 'ep': ep})
+                save_best(ckpt_dir, fold, best_state,
+                          {'auc': float(auc), 'ap': float(ap), 'ep': ep,
+                           'validation': 'test_fold' if use_test_early else 'inner_val'})
             else:
                 bad += 1
                 if bad >= cfg.train.patience:
@@ -257,13 +340,17 @@ def run_cv(cfg, device, fold_filter=-1):
                       f'{m2} {v2:.3f} (align batches {n_align})', flush=True)
         save_resume(ckpt_dir, fold, model, optimizer, cfg.train.epochs - 1, best_auc)
         model.load_state_dict(best_state if best_state is not None else model.state_dict())
-        sc, _ = predict(model, te_loader, device)
+        sc, _ = predict(model, te_loader, device, use_affinity=use_affinity)
         auc, ap = evaluate_scores(sc, all_labels[eval_te], cfg.train.label_type)
-        fold_metrics.append(dict(auc=float(auc), ap=float(ap)))
+        fold_metrics.append(dict(fold=fold, auc=float(auc), ap=float(ap),
+                                 n_test=int(len(eval_te)),
+                                 early_stop=('test_fold(legacy)' if use_test_early
+                                             else 'inner_val')))
         # sc has len(eval_te) when propagated rows were excluded - must scatter with
         # the SAME index, otherwise numpy raises a shape mismatch (this crashed the
         # first propagation run at the end of fold 0).
         all_scores[eval_te] = sc
+        scored[eval_te] = True
         m1, m2 = ('Spearman', 'RMSE') if cfg.train.label_type == 'energy' else ('AUC', 'AP')
         v2 = -ap if cfg.train.label_type == 'energy' else ap
         print(f'fold {fold}: {m1} {auc:.3f} {m2} {v2:.3f}', flush=True)
@@ -275,6 +362,9 @@ def run_cv(cfg, device, fold_filter=-1):
         eval_mask = ~df['propagated'].fillna(False).astype(bool).values
     else:
         eval_mask = np.ones(len(df), dtype=bool)
+    # Only rows that actually received a prediction: --fold N leaves the other
+    # folds at their zero initialisation, which must not enter the overall metric.
+    eval_mask = eval_mask & scored
     overall_auc, overall_ap = evaluate_scores(all_scores[eval_mask], all_labels[eval_mask],
                                               cfg.train.label_type)
     summary = dict(
@@ -282,7 +372,10 @@ def run_cv(cfg, device, fold_filter=-1):
         auc_mean=float(np.mean([m['auc'] for m in fold_metrics])),
         auc_std=float(np.std([m['auc'] for m in fold_metrics])),
         ap_mean=float(np.mean([m['ap'] for m in fold_metrics])),
-        overall_auc=float(overall_auc), overall_ap=float(overall_ap))
+        overall_auc=float(overall_auc), overall_ap=float(overall_ap),
+        n_evaluated=int(eval_mask.sum()),
+        single_fold=bool(fold_filter >= 0),
+        overall_scope=('fold %d only' % fold_filter if fold_filter >= 0 else 'all folds'))
     os.makedirs(cfg.paths.output_dir, exist_ok=True)
     with open(os.path.join(cfg.paths.output_dir, 'cv_summary.json'), 'w') as f:
         json.dump(summary, f, indent=2)

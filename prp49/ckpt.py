@@ -33,6 +33,34 @@ def save_atomic(obj, path):
     os.replace(tmp, path)
 
 
+def load_state(path, map_location='cpu'):
+    """Read a checkpoint and return (state_dict, meta).
+
+    Accepts both formats used in this package:
+      * {'state_dict': ..., 'metrics'/'epoch'/'best'/...} written by save_best/save_resume
+      * a bare state dict (legacy checkpoints and third-party files)
+    """
+    ck = torch.load(path, map_location=map_location)
+    if isinstance(ck, dict) and isinstance(ck.get('state_dict'), dict):
+        return ck['state_dict'], {k: v for k, v in ck.items() if k != 'state_dict'}
+    return ck, {}
+
+
+def load_model_state(model, path, device='cpu', strict=True):
+    """Load weights into `model`, whether the checkpoint is wrapped, bare or partial."""
+    sd, meta = load_state(path, map_location=device)
+    if meta.get('partial_state'):
+        # save_resume keeps trainable tensors plus buffers only; the frozen encoders
+        # keep the weights of the freshly built model.
+        current = model.state_dict()
+        current.update({k: v for k, v in sd.items()
+                        if k in current and v.shape == current[k].shape})
+        model.load_state_dict(current)
+    else:
+        model.load_state_dict(sd, strict=strict)
+    return model
+
+
 def _trainable_state(model):
     """State dict restricted to parameters that actually train.
 
@@ -41,9 +69,14 @@ def _trainable_state(model):
     save wastes IO - and a rolling file that also carries Adam moments reached
     3.18 GB, slowing training on GPFS. Keeping only trainable tensors shrinks the
     rolling checkpoint by roughly an order of magnitude.
+
+    Buffers are NOT optional: BatchNorm's running_mean/running_var (BAN contains a
+    BatchNorm1d) are buffers, not parameters, and dropping them made a resumed
+    model silently restart with fresh BN statistics.
     """
     names = {n for n, p in model.named_parameters() if p.requires_grad}
-    return {k: v for k, v in model.state_dict().items() if k in names}
+    buffers = {n for n, _ in model.named_buffers()}
+    return {k: v for k, v in model.state_dict().items() if k in names or k in buffers}
 
 
 def save_resume(ckpt_dir, fold, model, optimizer, epoch, best, extra=None):
