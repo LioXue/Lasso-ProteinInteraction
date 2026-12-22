@@ -1,37 +1,28 @@
-# LPI-Lasso and advlasso
+# LPI-Lasso、PRP49 与 advlasso
 
-- **LPI-Lasso**：以 ESM2 和 LassoESM 编码蛋白质与 Lasso 肽序列，通过双线性注意力网络（BAN）融合残基特征，并回归 AutoDock Vina 对接得分的序列–标量模型。
-- **advlasso**：面向 AutoDock Vina 的 Lasso 肽 PDBQT 拓扑重写与对接工具，使套索结构在对接过程中保持主链拓扑。
+- **LPI-Lasso（`lpiB`）**：以 ESM-2 和 LassoESM 编码序列，经双线性注意力网络（BAN）融合后回归 AutoDock Vina 对接分数。
+- **PRP49（`prp49`）**：独立的实验包，支持分类、回归、交叉验证与结果评估；配置、数据列和检查点格式与 `lpiB` 不通用。
+- **advlasso**：AutoDock Vina 的 Lasso 肽 PDBQT 处理与对接工具。
 
-- **prp49**：相互作用预测与候选筛选流水线——双编码器 + BAN，输出结合概率与亲和力，并含分组交叉验证、全矩阵扫描与候选排序模块。
-
-三种工具均以科研用途为主。模型标签为计算对接结合能得分，不等同于实验测定的结合自由能。
+**注意：** `lpiB` 的 `energy` 是计算得到的 Vina 对接分数，不是实验测定的结合自由能或亲和力。`prp49` 的标签含义取决于所用数据集与任务。
 
 ## 仓库结构
 
+下面列出 Git 跟踪的主要代码和数据，以及运行时需要另行准备的本地资源。不在 Git 中的辅助脚本不属于公开运行入口。
+
 ```text
 .
-├── lpiLasso.py              # LPILasso 模型定义
-├── dataset.py               # 数据集、分词与 collate 函数
-├── train.py                 # 训练与验证
-├── pred.py                  # 推理与测试指标
-├── ban.py                   # BAN 实现
-├── PRP49_lpiLasso.py        # LPILasso 单文件版（含训练循环）
-├── prp49/                   # 预测与筛选流水线（Python 包）
-├── data/
-│   ├── train.csv            # 训练/验证数据
-│   ├── test.csv             # 测试数据
-│   └── pairs.csv            # 待预测的蛋白–Lasso 配对
-├── advlasso/
-│   ├── advlassoQ.py         # 单对 AutoDock Vina 对接流程
-│   ├── advlassoF.py         # 批量对接封装
-│   ├── advlassoH.py         # 批量对接封装
-│   ├── advlassoJ.py         # 批量对接封装
-│   ├── translasso.py        # 普通 PDBQT → Lasso 友好 PDBQT
-│   ├── TailBackbone.py
-│   └── amino_acid_sidechain.py
-├── LassoESM/                # 本地 LassoESM 权重（不随 Git 跟踪）
-├── lpiLasso*.pth            # 训练好的 LPI-Lasso 权重（不随 Git 跟踪）
+├── lpiB/                    # LPI-Lasso 回归基线
+│   ├── train.py             # 训练与验证
+│   ├── pred.py              # 推理与测试指标
+│   ├── lpiLasso.py          # LPILasso 模型定义
+│   ├── dataset.py           # CSV 数据集、分词与批处理
+│   └── ban.py               # BAN 实现
+├── prp49/                   # 配置驱动的独立实验包
+├── advlasso/                # PDBQT 处理及对接工具
+├── data/                    # Git 跟踪的 train.csv、test.csv、pairs.csv
+├── LassoESM/                # 本地预训练编码器，不随克隆提供
+├── model_weight/            # 本地 LPI-Lasso 检查点，不随克隆提供
 └── README.md
 ```
 
@@ -40,20 +31,20 @@
 ```bash
 git clone https://github.com/LioXue/Lasso-ProteinInteraction.git
 cd Lasso-ProteinInteraction
-pip install torch transformers pandas numpy
+python -m pip install torch transformers pandas numpy
 ```
 
-需要 Python 3.10 及以上。参考开发环境：Python 3.12、PyTorch 2.4.0、Transformers 4.57.1、pandas 2.3.3、NumPy 1.24.3。仓库目前没有依赖锁文件；严格复现时请固定实际使用的版本。
+以下 Python 命令均默认从**仓库根目录**执行。建议使用独立虚拟环境，并使用同一个解释器安装依赖和运行模块。PyTorch 请根据 CPU/CUDA 环境按[官方安装说明](https://pytorch.org/get-started/locally/)选择版本。仓库没有依赖锁文件；复现实验时请记录实际 Python、PyTorch、Transformers 与数据版本。
 
-PyTorch 应按照 CPU/CUDA 环境从官方渠道安装。模型训练、推理代码会根据 `torch.cuda.is_available()` 自动选择设备，也可用 `--device auto|cpu|cuda|cuda:N` 显式指定。
+`lpiB` 的默认资源：
 
-模型依赖的外部权重：
+| 资源 | 获取或放置方式 |
+|---|---|
+| 蛋白编码器 | `facebook/esm2_t6_8M_UR50D`，由 Transformers 下载或从已有 Hugging Face 缓存加载。 |
+| Lasso 肽编码器 | 将完整的 LassoESM 模型文件放在根目录的 `LassoESM/`，包括模型配置与权重。仅克隆仓库不会得到它。 |
+| 已训练检查点 | 推理默认读取 `model_weight/lpiLasso1.pth`；可从[项目权重页面](https://huggingface.co/LioXue/lpi/tree/main)获取匹配的权重，或通过 `--weights` 指定已有检查点。 |
 
-- 蛋白质编码器：`facebook/esm2_t6_8M_UR50D`，由 Hugging Face 下载或从本地缓存加载。
-- Lasso 肽编码器：本地 `./LassoESM` 目录，需要另行获取 LassoESM 权重。
-- LPI-Lasso 训练完成的权重：<https://huggingface.co/LioXue/lpi/tree/main>。
-
-`LassoESM/` 和 `lpiLasso*.pth` 体积约为 2.6 GB/份，不随 Git 跟踪，也不建议直接提交到普通 GitHub 仓库。
+编码器和检查点单个文件可达数 GB，不建议将它们直接提交到 Git。`prp49` 还需要 PyYAML、scikit-learn 和 SciPy；Vina 和 MGLTools 仅用于 `advlasso`，运行 `lpiB` 不需要安装它们。
 
 ## LPI-Lasso
 
@@ -72,7 +63,7 @@ flowchart LR
     MLP --> OUT["Predicted AutoDock Vina score"]
 ```
 
-模型实现位于 [lpiLasso.py](lpiLasso.py)，BAN 位于 [ban.py](ban.py)。
+模型实现位于 [lpiLasso.py](lpiB/lpiLasso.py)，BAN 位于 [ban.py](lpiB/ban.py)。
 
 | 组件 | 实现 |
 |---|---|
@@ -119,7 +110,7 @@ CSV 需要包含以下列：
 
 ### 训练
 
-训练入口为 [train.py](train.py)，它导入 [lpiLasso.py](lpiLasso.py) 和 [dataset.py](dataset.py)。
+训练入口为 [train.py](lpiB/train.py)，它导入 [lpiLasso.py](lpiB/lpiLasso.py) 和 [dataset.py](lpiB/dataset.py)。
 
 | 配置项 | 设置 |
 |---|---|
@@ -137,19 +128,16 @@ CSV 需要包含以下列：
 | 检查点保存 | 按验证集 R² 保留 Top-3（`lpiLasso1..3.pth`）；另保存 `TrainLoss × ValLoss` 最小对应的 `lpiLassoLoss.pth` |
 
 ```bash
-# 自动选择设备
-python train.py
-
-# 显式指定设备
-python train.py --device cpu
-python train.py --device cuda
+# 新克隆需要先创建权重输出目录；目录已存在时跳过 mkdir。
+mkdir model_weight
+python -m lpiB.train --device auto
 ```
 
-训练输出会写入当前工作目录。脚本不读取 `data/test.csv`。训练脚本默认从 `./LassoESM` 加载 LassoESM；若路径不同，需要修改 [train.py](train.py) 中的路径常量。
+`auto` 优先使用 CUDA，不可用时回退到 CPU；也可指定 `--device cpu`、`--device cuda` 或 `--device cuda:0`。训练从仓库根目录读取 `data/train.csv` 和 `LassoESM/`，不会读取测试 CSV。当前训练入口没有输入路径和输出路径参数，也不会自动创建输出目录；训练结束时会写入 `model_weight/`，**同名检查点会被覆盖**。
 
 ### 推理
 
-推理入口为 [pred.py](pred.py)，同样导入 [lpiLasso.py](lpiLasso.py) 和 [dataset.py](dataset.py)。`--csv` 和 `--output` 需要显式提供；默认权重为 `lpiLasso1.pth`，默认模型结构参数为 `h_dim=256`、`n_heads=3`、`k=2`。
+推理入口为 [pred.py](lpiB/pred.py)。请显式提供 `--csv` 和 `--output`；默认读取 `model_weight/lpiLasso1.pth` 和 `LassoESM/`，可以分别用 `--weights` 和 `--lassoesm-path` 覆盖。默认模型结构参数为 `h_dim=256`、`n_heads=3`、`k=2`。
 
 | 模式 | 输出列 | 行为 |
 |---|---|---|
@@ -157,21 +145,14 @@ python train.py --device cuda
 | `--mode test` | `pred_energy` | 执行预测，并在存在 `energy` 列时打印 MSE、RMSE、MAE、R² 等指标 |
 
 ```bash
+# 新克隆需要先创建输出目录；目录已存在时跳过 mkdir。
 mkdir outputs
 
-# 全部候选配对预测
-python pred.py --mode predict \
-  --csv data/pairs.csv \
-  --output outputs/pairs_predictions.csv \
-  --weights lpiLasso1.pth \
-  --device cuda
+# 先用仓库自带的测试 CSV 验证权重能加载并输出指标。
+python -m lpiB.pred --mode test --csv data/test.csv --output outputs/test_predictions.csv --weights model_weight/lpiLasso1.pth --device auto
 
-# 测试集预测与评估
-python pred.py --mode test \
-  --csv data/test.csv \
-  --output outputs/test_predictions.csv \
-  --weights lpiLasso1.pth \
-  --device cpu
+# 对已有配对表做推理。
+python -m lpiB.pred --mode predict --csv data/pairs.csv --output outputs/pairs_predictions.csv --weights model_weight/lpiLasso1.pth --device auto
 ```
 
 若检查点对应不同的结构参数，需要通过 `--h-dim`、`--n-heads`、`--k` 显式覆盖。权重会先加载到 CPU，再迁移到指定设备；同一份权重可用于 CPU 或 CUDA 推理。CPU 推理可用，但计算量较大。
@@ -244,7 +225,7 @@ python -m advlasso.translasso default.pdbqt lasso_friendly.pdbqt
 
 ## 第三方组件与许可
 
-- **双线性注意力（BAN）层声明**：`ban.py` 与 `prp49/ban.py` 中的 BAN 层**并非本项目原创**，系对开源的 BAN 方法及 MultiPPIMI 项目公开实现的改编与应用。该部分著作权归原作者与原项目所有，本项目**不主张该部分的著作权**，仅将其作为双编码器特征融合组件使用。
+- **双线性注意力（BAN）层声明**：[lpiB/ban.py](lpiB/ban.py) 与 [prp49/ban.py](prp49/ban.py) 中的 BAN 层改编自开源的 BAN 方法及 MultiPPIMI 项目公开实现，相关著作权归原作者与原项目所有。
 - ESM2、LassoESM、AutoDock Vina 和 MGLTools 均属于第三方组件，遵循各自的上游许可。
 - `ban.py` 改编自 MultiPPIMI 中的 BAN 实现，使用或再分发时应遵循原始 BAN 与 MultiPPIMI 的许可要求。
 - 本仓库当前没有显式的 `LICENSE` 文件；在公开复用或再发布前，应明确选择并添加许可证。
@@ -283,12 +264,14 @@ python -m advlasso.translasso default.pdbqt lasso_friendly.pdbqt
 
 ### 用法
 
+以下是入口示例，不是开箱即用的实验命令：仓库没有随附 PRP49 的 YAML 配置、实验输入或检查点。运行前请准备相应文件；建议传入绝对路径，或从仓库根目录运行并核对配置内的相对路径。`lpiB` 的 `.pth` 权重不能直接作为 PRP49 检查点。
+
 ```bash
 # 交叉验证训练
 python -m prp49.train --config config.yaml --device cuda
 
-# 肽 × 靶点矩阵扫描
-python -m prp49.scan --config config.yaml --ckpt run/checkpoints/fold0_best.pt \
+# 肽 × 靶点矩阵扫描（使用裸 state_dict）
+python -m prp49.scan --config config.yaml --ckpt exported_state_dict.pt \
     --peptides peptides.csv --targets targets.fasta
 
 # 候选排序
@@ -297,9 +280,8 @@ python -m prp49.candidates --config config.yaml \
     --cls_ckpt run/checkpoints/fold0_best.pt --out candidates.csv
 
 # 评估与 Lasso 肽判别
-python -m prp49.eval --config config.yaml --ckpt run/checkpoints/fold0_best.pt
+python -m prp49.eval --config config.yaml --ckpt exported_state_dict.pt
 python -m prp49.lasso_id -i seqs.csv -o lasso_probs.csv --checkpoint lasso_cls.pt
 ```
 
-> **数据列名提示**：`prp49` 的配对表使用 `prot_seq` / `pep_seq` / `label`（二元分类）或 `energy`（回归）列；
-> 本仓库 `data/` 下为 `protein seq` / `lasso seq` / `energy`，使用前需先重命名列。
+> **数据与检查点提示**：`prp49` 的配对表使用 `prot_seq` / `pep_seq`，分类需要 `label`，回归使用配置指定的数值列（默认 `energy`）。仓库自带的 CSV 使用 `protein seq` / `lasso seq`，且对接分数不能当作二元标签。当前 [通用评估加载器](prp49/eval.py#L16-L18) 直接读取裸 `state_dict`，与 [训练保存的封装检查点](prp49/ckpt.py#L63-L66) 格式不同；上面评估与扫描示例的 `--ckpt` 必须指向该加载器能读取的权重。
