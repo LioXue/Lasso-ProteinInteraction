@@ -1,1 +1,4 @@
 "PRP49_dataset.py" 
+
+__pycache__/
+*.pyc

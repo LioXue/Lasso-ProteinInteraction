@@ -3,7 +3,9 @@
 - **LPI-Lasso**：以 ESM2 和 LassoESM 编码蛋白质与 Lasso 肽序列，通过双线性注意力网络（BAN）融合残基特征，并回归 AutoDock Vina 对接得分的序列–标量模型。
 - **advlasso**：面向 AutoDock Vina 的 Lasso 肽 PDBQT 拓扑重写与对接工具，使套索结构在对接过程中保持主链拓扑。
 
-两种工具均以科研用途为主。模型标签为计算对接结合能得分，不等同于实验测定的结合自由能。
+- **prp49**：相互作用预测与候选筛选流水线——双编码器 + BAN，输出结合概率与亲和力，并含分组交叉验证、全矩阵扫描与候选排序模块。
+
+三种工具均以科研用途为主。模型标签为计算对接结合能得分，不等同于实验测定的结合自由能。
 
 ## 仓库结构
 
@@ -14,6 +16,8 @@
 ├── train.py                 # 训练与验证
 ├── pred.py                  # 推理与测试指标
 ├── ban.py                   # BAN 实现
+├── PRP49_lpiLasso.py        # LPILasso 单文件版（含训练循环）
+├── prp49/                   # 预测与筛选流水线（Python 包）
 ├── data/
 │   ├── train.csv            # 训练/验证数据
 │   ├── test.csv             # 测试数据
@@ -34,8 +38,8 @@
 ## 安装
 
 ```bash
-git clone https://github.com/LioXue/PRP49.git
-cd PRP49
+git clone https://github.com/LioXue/Lasso-ProteinInteraction.git
+cd Lasso-ProteinInteraction
 pip install torch transformers pandas numpy
 ```
 
@@ -103,7 +107,7 @@ CSV 需要包含以下列：
 | 文件 | 行数 | 说明 |
 |---|---:|---|
 | [data/train.csv](data/train.csv) | 243 | 训练与验证；训练脚本内部按 80/20 随机划分 |
-| [data/test.csv](data/test.csv) | 26 | 测试与指标计算 |
+| [data/test.csv](data/test.csv) | 24 | 测试与指标计算 |
 | [data/pairs.csv](data/pairs.csv) | 1,152 | 32 条蛋白序列 × 36 条 Lasso 序列的全部配对 |
 
 当前数据有以下需要在使用时注意的特点：
@@ -244,3 +248,57 @@ python -m advlasso.translasso default.pdbqt lasso_friendly.pdbqt
 - `ban.py` 改编自 MultiPPIMI 中的 BAN 实现，使用或再分发时应遵循原始 BAN 与 MultiPPIMI 的许可要求。
 - 本仓库当前没有显式的 `LICENSE` 文件；在公开复用或再发布前，应明确选择并添加许可证。
 - 本代码仅用于计算研究，不构成医疗、临床或药物开发建议。
+
+## prp49 预测与筛选流水线
+
+`prp49/` 是 PRP49 项目的 Python 包。它与 **LPI-Lasso** 共用同一双编码器 + 双线性注意力设计
+（ESM-2 编码蛋白、LassoESM 编码 Lasso 肽），但输出为**相互作用概率（分类）与亲和力（回归）**，
+并补齐了分组交叉验证、全矩阵扫描与候选排序模块。
+
+### 模块
+
+| 文件 | 说明 |
+|---|---|
+| `config.py` | YAML 配置加载 |
+| `data.py` | 数据加载（配对样本、对齐标注、消融集） |
+| `model.py` | `InteractionPredictor`：ESM-2 + LassoESM + BAN 融合；可选双头与拓扑通道 |
+| `ban.py` | 双线性注意力层实现 |
+| `losses.py` | 二元交叉熵（含 PU 加权）+ 注意力对齐损失 |
+| `train.py` | 交叉验证训练、早停、检查点 |
+| `eval.py` | 留出集评估、消融与基线 |
+| `calibrate.py` | 概率校准与决策阈值选择 |
+| `scan.py` | 肽 × 靶点全矩阵打分 |
+| `candidates.py` | 候选排序：结合分、排序分、Lasso 判分与对接分的加权融合 |
+| `ckpt.py` | 检查点保存与断点续训 |
+| `lasso_id.py` | Lasso 肽判别层 |
+| `pretrain_contrastive.py` | 肽编码器对比预训练 |
+| `train_mtl.py` | 多任务训练（跨域辅助任务） |
+| `train_pair.py` | 成对排序训练 |
+| `train_reg_bound.py` | RMSE 约束的亲和力回归 |
+| `train_targetrank.py` | 靶点内配对排序损失 |
+| `retrospective.py` | 回顾性验证 |
+| `eval_crossdomain.py` | 跨域泛化检验 |
+| `targetrank_baseline.py` | 靶点分组基线评估 |
+
+### 用法
+
+```bash
+# 交叉验证训练
+python -m prp49.train --config config.yaml --device cuda
+
+# 肽 × 靶点矩阵扫描
+python -m prp49.scan --config config.yaml --ckpt run/checkpoints/fold0_best.pt \
+    --peptides peptides.csv --targets targets.fasta
+
+# 候选排序
+python -m prp49.candidates --config config.yaml \
+    --peptides peptides.csv --targets targets.fasta \
+    --cls_ckpt run/checkpoints/fold0_best.pt --out candidates.csv
+
+# 评估与 Lasso 肽判别
+python -m prp49.eval --config config.yaml --ckpt run/checkpoints/fold0_best.pt
+python -m prp49.lasso_id -i seqs.csv -o lasso_probs.csv --checkpoint lasso_cls.pt
+```
+
+> **数据列名提示**：`prp49` 的配对表使用 `prot_seq` / `pep_seq` / `label`（二元分类）或 `energy`（回归）列；
+> 本仓库 `data/` 下为 `protein seq` / `lasso seq` / `energy`，使用前需先重命名列。
