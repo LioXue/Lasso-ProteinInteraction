@@ -28,7 +28,7 @@ from torch.utils.data import DataLoader
 from transformers import AutoTokenizer
 
 from .config import Config
-from .ckpt import maybe_resume, save_best, save_resume
+from .ckpt import maybe_resume, save_best, save_resume, load_model_state
 from .data import PairDataset, collate_fn
 from .model import InteractionPredictor
 
@@ -180,6 +180,11 @@ def main():
                 print(f'  fold {fi} ep {ep}: loss {tot/max(nb,1):.4f} RMSE {r:.3f} '
                       f'(mean-baseline {base_r:.3f})', flush=True)
 
+        # Report the SELECTED epoch, not the last one: best_epoch comes from
+        # best['epoch'], so the metrics must also come from those weights.
+        best_path = os.path.join(ck_dir, f'fold{fi}_best.pt')
+        if os.path.exists(best_path):
+            load_model_state(model, best_path, device=args.device)
         pred, y = predict(model, te_loader, args.device)
         base_r = rmse(np.full(len(y), base_mean), y)
         per_t = [rmse(pred[te.prot_id.values == g], y[te.prot_id.values == g])

@@ -23,12 +23,13 @@ def group_folds(df, col, k, seed):
 
 
 def auc_of(y, s):
+    """Mann-Whitney AUC with tie handling (0.5 for a fully tied input)."""
     y = np.asarray(y); s = np.asarray(s)
     pos, neg = s[y > 0.5], s[y <= 0.5]
     if len(pos) == 0 or len(neg) == 0:
         return float('nan')
-    order = np.argsort(np.concatenate([pos, neg]), kind='mergesort')
-    ranks = np.empty(len(order), float); ranks[order] = np.arange(1, len(order) + 1)
+    from scipy.stats import rankdata
+    ranks = rankdata(np.concatenate([pos, neg]))     # average ranks for ties
     rp = ranks[:len(pos)].sum()
     return (rp - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg))
 
