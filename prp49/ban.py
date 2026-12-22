@@ -1,5 +1,9 @@
 """BAN: Bilinear Attention Network (low-rank) — v=protein, q=peptide.
 
+Adapted from the BAN paper's public implementation and the MultiPPIMI project's BAN
+implementation (open-source code); this project only applies it and claims no
+copyright over the BAN layer itself.
+
 Returns fused feature and multi-head attention maps for interpretability
 and alignment loss (att_maps used by losses.alignment_loss).
 """

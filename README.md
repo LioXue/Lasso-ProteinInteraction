@@ -244,7 +244,8 @@ python -m advlasso.translasso default.pdbqt lasso_friendly.pdbqt
 
 ## 第三方组件与许可
 
-- ESM2、LassoESM、MultiPPIMI 的 BAN 实现、AutoDock Vina 和 MGLTools 均属于第三方组件，遵循各自的上游许可。
+- **双线性注意力（BAN）层声明**：`ban.py` 与 `prp49/ban.py` 中的 BAN 层**并非本项目原创**，系对开源的 BAN 方法及 MultiPPIMI 项目公开实现的改编与应用。该部分著作权归原作者与原项目所有，本项目**不主张该部分的著作权**，仅将其作为双编码器特征融合组件使用。
+- ESM2、LassoESM、AutoDock Vina 和 MGLTools 均属于第三方组件，遵循各自的上游许可。
 - `ban.py` 改编自 MultiPPIMI 中的 BAN 实现，使用或再分发时应遵循原始 BAN 与 MultiPPIMI 的许可要求。
 - 本仓库当前没有显式的 `LICENSE` 文件；在公开复用或再发布前，应明确选择并添加许可证。
 - 本代码仅用于计算研究，不构成医疗、临床或药物开发建议。

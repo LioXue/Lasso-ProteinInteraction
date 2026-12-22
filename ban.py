@@ -1,3 +1,6 @@
+# BAN (Bilinear Attention Network) 层。
+# 本实现改编自 BAN 原论文的公开实现及 MultiPPIMI 项目中的 BAN 实现（开源代码），
+# 仅作应用；本项目不对该部分主张著作权，相关权利归原作者/原项目所有。
 import torch
 import torch.nn as nn
 from torch.nn.utils.weight_norm import weight_norm
