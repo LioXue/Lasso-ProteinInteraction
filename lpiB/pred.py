@@ -3,9 +3,9 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import DataLoader
-from dataset import PairDataset, build_collate_fn, build_tokenizer
-from lpiLasso import LPILasso
-from train import resolve_device
+from lpiB.dataset import PairDataset, build_collate_fn, build_tokenizer
+from lpiB.lpiLasso import LPILasso
+from lpiB.train import resolve_device
 
 def predict(model, dataloader, device, verbose=False,
             batch_size=None, dataset_size=None):
@@ -38,7 +38,7 @@ def build_parser():
     )
     parser.add_argument("--csv", default=None, help="输入 CSV 路径")
     parser.add_argument("--output", default=None, help="输出 CSV 路径")
-    parser.add_argument("--weights", default="lpiLasso1.pth",
+    parser.add_argument("--weights", default="./model_weight/lpiLasso1.pth",
                         help="模型权重路径")
     parser.add_argument(
         "--device", default="auto",

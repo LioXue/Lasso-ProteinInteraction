@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 from torch.nn.utils.parametrizations import weight_norm
 from transformers import AutoModel
-from ban import BANLayer
+from lpiB.ban import BANLayer
 
 class LPILasso(nn.Module):
     def __init__(self,

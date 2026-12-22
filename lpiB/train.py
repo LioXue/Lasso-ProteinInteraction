@@ -8,8 +8,8 @@ from torch.nn.utils import clip_grad_norm_
 from torch.optim.lr_scheduler import CosineAnnealingWarmRestarts
 from torch.utils.data import DataLoader, random_split
 
-from dataset import BindingEnergyDataset, build_collate_fn, build_tokenizer
-from lpiLasso import LPILasso
+from lpiB.dataset import BindingEnergyDataset, build_collate_fn, build_tokenizer
+from lpiB.lpiLasso import LPILasso
 
 
 def resolve_device(device="auto"):
@@ -53,7 +53,7 @@ def set_seed(seed=42):
 
 def main(device="auto"):
     set_seed(42)
-    csv_path = r"data/train.csv"
+    csv_path = r"./data/train.csv"
     esm_model_name = "facebook/esm2_t6_8M_UR50D"
     lassoesm_path = "./LassoESM"
     device = resolve_device(device)
@@ -216,15 +216,15 @@ def main(device="auto"):
 
     r2_top_sorted = sorted(r2_top_heap, key=lambda x: x[0], reverse=True)
     for rank, (r2_val, _, ep, state) in enumerate(r2_top_sorted, 1):
-        path = f"lpiLasso{rank}.pth"
+        path = f"./model_weight/lpiLasso{rank}.pth"
         torch.save(state, path)
         print(f"加载R2模型lpiLasso{rank},pth, epoch{ep}, r2{r2_val:.4f}")
 
     if best_loss_model_state is not None:
-        torch.save(best_loss_model_state, "lpiLassoLoss.pth")
+        torch.save(best_loss_model_state, "./model_weight/lpiLassoLoss.pth")
         print(f"加载最佳Loss模型, Epoch{best_loss_epoch}, Best Loss{best_loss:.6f}")
     else:
-        torch.save(cpu_state_dict(model), "lpiLassoLoss.pth")
+        torch.save(cpu_state_dict(model), "./model_weight/lpiLassoLoss.pth")
     print("training finished")
 
 
