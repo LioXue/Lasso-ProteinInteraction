@@ -270,8 +270,8 @@ python -m advlasso.translasso default.pdbqt lasso_friendly.pdbqt
 # 交叉验证训练
 python -m prp49.train --config config.yaml --device cuda
 
-# 肽 × 靶点矩阵扫描（使用裸 state_dict）
-python -m prp49.scan --config config.yaml --ckpt exported_state_dict.pt \
+# 肽 × 靶点矩阵扫描
+python -m prp49.scan --config config.yaml --ckpt run/checkpoints/fold0_best.pt \
     --peptides peptides.csv --targets targets.fasta
 
 # 候选排序
@@ -280,8 +280,14 @@ python -m prp49.candidates --config config.yaml \
     --cls_ckpt run/checkpoints/fold0_best.pt --out candidates.csv
 
 # 评估与 Lasso 肽判别
-python -m prp49.eval --config config.yaml --ckpt exported_state_dict.pt
+python -m prp49.eval --config config.yaml --ckpt run/checkpoints/fold0_best.pt
 python -m prp49.lasso_id -i seqs.csv -o lasso_probs.csv --checkpoint lasso_cls.pt
 ```
 
-> **数据与检查点提示**：`prp49` 的配对表使用 `prot_seq` / `pep_seq`，分类需要 `label`，回归使用配置指定的数值列（默认 `energy`）。仓库自带的 CSV 使用 `protein seq` / `lasso seq`，且对接分数不能当作二元标签。当前 [通用评估加载器](prp49/eval.py#L16-L18) 直接读取裸 `state_dict`，与 [训练保存的封装检查点](prp49/ckpt.py#L63-L66) 格式不同；上面评估与扫描示例的 `--ckpt` 必须指向该加载器能读取的权重。
+> **数据与检查点提示**：`prp49` 的配对表使用 `prot_seq` / `pep_seq`，分类需要 `label`，回归使用配置指定的数值列（默认 `energy`）。仓库自带的 CSV 使用 `protein seq` / `lasso seq`，且对接分数不能当作二元标签。[通用评估加载器](prp49/eval.py) 同时支持训练保存的封装检查点（`foldN_best.pt`）、续训用的 partial 检查点以及裸 `state_dict`；格式差异由 `ckpt.load_state` / `ckpt.load_model_state` 统一处理。
+
+### 交叉验证与评估约定
+
+- `python -m prp49.train` 的早停和最佳轮选择使用从训练折中切出的 inner validation（`cfg.train.inner_val_frac`，默认 0.1；设为 0 时回退为用测试折早停，并打印警告）；测试折只在最后评估一次。
+- `cv_summary.json` 的每个 fold 记录 `fold`、`n_test` 与 `early_stop` 来源；`--fold N` 时 `overall_*` 只统计该折真正预测过的行，并带 `single_fold` / `overall_scope`。
+- `energy + dual_head` 模式下指标由 affinity head 计算；`eval.py` 读取 `data.energy_col` 指定的数值标签列。
